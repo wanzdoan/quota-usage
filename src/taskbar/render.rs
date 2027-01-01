@@ -689,7 +689,7 @@ impl Renderer {
             DisplayStyle::Bars => 104.0,
             DisplayStyle::Pills => 128.0,
             DisplayStyle::Arcs => 110.0,
-            DisplayStyle::Segments => 116.0,
+            DisplayStyle::Segments => 124.0,
         };
         let divider_w = if groups > 1 {
             16.0 * (groups - 1) as f32
@@ -1396,7 +1396,7 @@ fn draw_style_segments(
     let seg_gap = 1.6 * scale;
     let seg_h = (row_h * 0.62).clamp(7.0, 11.5);
     let segs_total_w = seg_count as f32 * seg_w + (seg_count - 1) as f32 * seg_gap;
-    let pct_w = 27.0 * scale;
+    let pct_w = 29.0 * scale;
     let font_px = (row_h * 0.72).clamp(9.0, 14.5);
 
     let off_col = if light {
