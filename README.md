@@ -7,7 +7,7 @@ Ultra-lightweight native Windows 11/10 taskbar monitor written in **100% pure Ru
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/settings.png" alt="Modern Native Settings Popover" width="440" />
+  <img src="assets/screenshots/settings-popover.png" alt="Modern Native Settings Popover" width="440" />
 </p>
 
 ## Highlights
