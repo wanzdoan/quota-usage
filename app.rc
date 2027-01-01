@@ -1,0 +1,27 @@
+#pragma code_page(65001)
+1 24 "app.manifest"
+1 ICON "assets/quota_usage.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "Quota Usage\0"
+      VALUE "FileDescription", "Quota Usage\0"
+      VALUE "FileVersion", "0.1.0\0"
+      VALUE "ProductVersion", "0.1.0\0"
+      VALUE "InternalName", "Quota Usage\0"
+      VALUE "OriginalFilename", "Quota Usage.exe\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
