@@ -1,5 +1,5 @@
 //! Layered child window hosted inside Windows `Shell_TrayWnd` (left side),
-//! plus a lightweight system tray icon and right-click context menu.
+//! smooth zero-idle-CPU animations, modern Settings popover, and system tray icon.
 
 use std::cell::RefCell;
 
@@ -15,25 +15,36 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::config::{self, AppConfig};
+use crate::config::{self, AppConfig, DisplayStyle};
 use crate::quota::{AiQuotaSnapshot, QuotaPoller, format_countdown, unix_now};
+use crate::taskbar::anim::TaskbarAnimState;
 use crate::taskbar::geometry::TaskbarMetrics;
 use crate::taskbar::render::Renderer;
+use crate::taskbar::settings::{
+    ACT_OFFSET_LEFT, ACT_OFFSET_RESET, ACT_OFFSET_RIGHT, ACT_REFRESH, ACT_STYLE_BASE,
+    ACT_TOGGLE_AGY, ACT_TOGGLE_AUTOSTART, ACT_TOGGLE_CDX, ACT_TOGGLE_CLAUDE, SettingsPopover,
+    WM_SETTINGS_ACTION,
+};
 
 pub const WM_QUOTA_UPDATED: u32 = WM_APP + 10;
 const WM_TRAY_ICON: u32 = WM_APP + 11;
 
 const TIMER_CHECK: usize = 1;
+const TIMER_ANIM: usize = 2;
 const CHECK_INTERVAL_MS: u32 = 5000;
+const ANIM_INTERVAL_MS: u32 = 16;
 const TRAY_ICON_ID: u32 = 1;
 
+const IDM_SETTINGS: usize = 1000;
 const IDM_REFRESH: usize = 1001;
 const IDM_TOGGLE_AGY: usize = 1002;
 const IDM_TOGGLE_CDX: usize = 1003;
+const IDM_TOGGLE_CLAUDE: usize = 1008;
 const IDM_OFFSET_LEFT: usize = 1004;
 const IDM_OFFSET_RIGHT: usize = 1005;
 const IDM_OFFSET_RESET: usize = 1006;
 const IDM_AUTOSTART: usize = 1007;
+const IDM_STYLE_BASE: usize = 1020; // + 0..4
 const IDM_EXIT: usize = 1099;
 
 struct AppState {
@@ -47,8 +58,10 @@ struct AppState {
     y: i32,
     width: i32,
     height: i32,
-    hovered: bool,
     tracking_mouse: bool,
+    anim: TaskbarAnimState,
+    anim_timer_running: bool,
+    settings: SettingsPopover,
     taskbar_created_msg: u32,
     tray_added: bool,
     tray_icon: HICON,
@@ -61,7 +74,8 @@ thread_local! {
 
 /// Runs the native Win32 taskbar widget message loop until the user exits.
 pub fn run() -> windows::core::Result<()> {
-    let hinstance = unsafe { GetModuleHandleW(None) }.inspect_err(|e| eprintln!("GetModuleHandleW failed: {e:?}"))?;
+    let hinstance = unsafe { GetModuleHandleW(None) }
+        .inspect_err(|e| eprintln!("GetModuleHandleW failed: {e:?}"))?;
     let class_name = w!("AIQuotaBarTaskbarWidget");
 
     let app_icon = unsafe {
@@ -85,7 +99,9 @@ pub fn run() -> windows::core::Result<()> {
         hInstance: hinstance.into(),
         hIcon: app_icon,
         hIconSm: app_icon,
-        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
+        hCursor: unsafe { LoadCursorW(None, IDC_HAND) }
+            .or_else(|_| unsafe { LoadCursorW(None, IDC_ARROW) })
+            .unwrap_or_default(),
         lpszClassName: class_name,
         ..Default::default()
     };
@@ -119,9 +135,16 @@ pub fn run() -> windows::core::Result<()> {
             None,
         )
     }
-    .inspect_err(|e| eprintln!("CreateWindowExW failed: {e:?} (host={:?}, x={x}, y={y}, w={w}, h={h})", metrics.host))?;
+    .inspect_err(|e| {
+        eprintln!(
+            "CreateWindowExW failed: {e:?} (host={:?}, x={x}, y={y}, w={w}, h={h})",
+            metrics.host
+        )
+    })?;
 
     detach_input_from_parent(metrics.host);
+
+    let settings = SettingsPopover::create(hinstance.into(), hwnd, &cfg, Some(settings_wnd_proc))?;
 
     let hwnd_raw = hwnd.0 as isize;
     let poller = QuotaPoller::start(move || {
@@ -156,8 +179,10 @@ pub fn run() -> windows::core::Result<()> {
         y,
         width: w,
         height: h,
-        hovered: false,
         tracking_mouse: false,
+        anim: TaskbarAnimState::new(),
+        anim_timer_running: false,
+        settings,
         taskbar_created_msg,
         tray_added: false,
         tray_icon,
@@ -196,6 +221,7 @@ pub fn run() -> windows::core::Result<()> {
         if let Some(mut st) = cell.borrow_mut().take() {
             st.poller.stop();
             remove_tray(&mut st);
+            let _ = unsafe { DestroyWindow(st.settings.hwnd) };
             if !st.tray_icon.0.is_null() {
                 let _ = unsafe { DestroyIcon(st.tray_icon) };
             }
@@ -213,6 +239,24 @@ fn detach_input_from_parent(parent: HWND) {
     }
 }
 
+fn ensure_anim_timer(st: &mut AppState) {
+    if st.anim.is_animating() && !st.anim_timer_running {
+        unsafe {
+            let _ = SetTimer(Some(st.hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
+        }
+        st.anim_timer_running = true;
+    }
+}
+
+fn stop_anim_timer(st: &mut AppState) {
+    if st.anim_timer_running {
+        unsafe {
+            let _ = KillTimer(Some(st.hwnd), TIMER_ANIM);
+        }
+        st.anim_timer_running = false;
+    }
+}
+
 fn repaint_state(st: &AppState) {
     let snap = st.poller.snapshot();
     let _ = st.renderer.paint(
@@ -221,7 +265,7 @@ fn repaint_state(st: &AppState) {
         st.height,
         st.metrics.scale,
         st.metrics.light_theme,
-        st.hovered,
+        &st.anim,
         &st.cfg,
         &snap,
     );
@@ -279,6 +323,29 @@ fn sync_geometry(st: &mut AppState) {
     }
 }
 
+fn toggle_settings_popover(st: &mut AppState) {
+    let snap = st.poller.snapshot();
+    let widget_screen_x = st.metrics.bar_rect.left + st.x;
+    st.settings
+        .toggle(&st.metrics, widget_screen_x, &st.renderer, &st.cfg, &snap);
+}
+
+fn apply_style(st: &mut AppState, style: DisplayStyle) {
+    if st.cfg.display_style == style {
+        return;
+    }
+    st.cfg.display_style = style;
+    st.cfg.save();
+    st.anim.trigger_style_switch();
+    sync_geometry(st);
+    repaint_state(st);
+    ensure_anim_timer(st);
+    if st.settings.is_open() {
+        let snap = st.poller.snapshot();
+        st.settings.paint(&st.renderer, &st.cfg, &snap);
+    }
+}
+
 fn format_tooltip(snap: &AiQuotaSnapshot) -> String {
     let now = unix_now();
     let fmt_line = |name: &str, w: Option<crate::quota::QuotaWindow>| match w {
@@ -293,11 +360,13 @@ fn format_tooltip(snap: &AiQuotaSnapshot) -> String {
         None => format!("{name}: --"),
     };
     format!(
-        "Quota Usage\n{}\n{}\n{}\n{}",
+        "Quota Usage\n{}\n{}\n{}\n{}\n{}\n{}",
         fmt_line("AGY 5h", snap.antigravity_5h),
         fmt_line("AGY 7d", snap.antigravity_7d),
         fmt_line("CDX 5h", snap.codex_5h),
         fmt_line("CDX 7d", snap.codex_7d),
+        fmt_line("CLD 5h", snap.claude_5h),
+        fmt_line("CLD 7d", snap.claude_7d),
     )
 }
 
@@ -357,10 +426,47 @@ fn show_context_menu(st: &AppState) {
         let _ = unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) };
     };
 
+    append(IDM_SETTINGS, "Settings...", false);
     append(IDM_REFRESH, "Refresh Now (safe cache)", false);
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    append(IDM_TOGGLE_AGY, "Show Antigravity (5h / 7d)", st.cfg.show_antigravity);
+
+    // Quick style switcher submenu.
+    if let Ok(style_menu) = unsafe { CreatePopupMenu() } {
+        for (idx, style) in DisplayStyle::ALL.iter().enumerate() {
+            let flags = MF_STRING
+                | if st.cfg.display_style == *style {
+                    MF_CHECKED
+                } else {
+                    MF_UNCHECKED
+                };
+            let wide = HSTRING::from(style.label());
+            let _ = unsafe {
+                AppendMenuW(style_menu, flags, IDM_STYLE_BASE + idx, PCWSTR(wide.as_ptr()))
+            };
+        }
+        let wide = HSTRING::from("Display Style");
+        let _ = unsafe {
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                style_menu.0 as usize,
+                PCWSTR(wide.as_ptr()),
+            )
+        };
+    }
+
+    let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+    append(
+        IDM_TOGGLE_AGY,
+        "Show Antigravity (5h / 7d)",
+        st.cfg.show_antigravity,
+    );
     append(IDM_TOGGLE_CDX, "Show Codex (5h / 7d)", st.cfg.show_codex);
+    append(
+        IDM_TOGGLE_CLAUDE,
+        "Show Claude (5h / 7d)",
+        st.cfg.show_claude,
+    );
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     append(IDM_OFFSET_LEFT, "Move Left (-16 px)", false);
     append(IDM_OFFSET_RIGHT, "Move Right (+16 px)", false);
@@ -370,7 +476,11 @@ fn show_context_menu(st: &AppState) {
         false,
     );
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    append(IDM_AUTOSTART, "Start with Windows", config::is_autostart_enabled());
+    append(
+        IDM_AUTOSTART,
+        "Start with Windows",
+        config::is_autostart_enabled(),
+    );
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
     append(IDM_EXIT, "Exit", false);
 
@@ -390,6 +500,27 @@ fn show_context_menu(st: &AppState) {
     };
     let _ = unsafe { PostMessageW(Some(st.hwnd), WM_NULL, WPARAM(0), LPARAM(0)) };
     let _ = unsafe { DestroyMenu(menu) };
+}
+
+unsafe extern "system" fn settings_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let handled = STATE.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return None;
+        };
+        let Some(st) = borrow.as_mut() else {
+            return None;
+        };
+        let snap = st.poller.snapshot();
+        st.settings
+            .handle_message(msg, wparam, lparam, &st.renderer, &st.cfg, &snap)
+    });
+
+    handled.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -418,14 +549,95 @@ unsafe extern "system" fn wnd_proc(
                 sync_geometry(st);
                 Some(LRESULT(0))
             }
+            WM_TIMER if wparam.0 == TIMER_ANIM => {
+                let still = st.anim.tick();
+                repaint_state(st);
+                if !still {
+                    stop_anim_timer(st);
+                }
+                Some(LRESULT(0))
+            }
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
                 sync_geometry(st);
                 Some(LRESULT(0))
             }
             WM_QUOTA_UPDATED => {
+                let snap = st.poller.snapshot();
+                st.anim.set_quota_targets(&snap);
                 repaint_state(st);
+                ensure_anim_timer(st);
+                if st.settings.is_open() {
+                    st.settings.paint(&st.renderer, &st.cfg, &snap);
+                }
                 add_or_update_tray(st, true);
                 trim_working_set();
+                Some(LRESULT(0))
+            }
+            WM_SETTINGS_ACTION => {
+                let act = wparam.0;
+                if (ACT_STYLE_BASE..ACT_STYLE_BASE + DisplayStyle::ALL.len()).contains(&act) {
+                    apply_style(st, DisplayStyle::ALL[act - ACT_STYLE_BASE]);
+                } else {
+                    match act {
+                        ACT_REFRESH => {
+                            st.poller.request_refresh();
+                        }
+                        ACT_TOGGLE_AGY => {
+                            if st.cfg.show_codex || st.cfg.show_claude || !st.cfg.show_antigravity {
+                                st.cfg.show_antigravity = !st.cfg.show_antigravity;
+                                st.cfg.save();
+                                sync_geometry(st);
+                                repaint_state(st);
+                                st.settings.sync_toggles(&st.cfg);
+                            }
+                        }
+                        ACT_TOGGLE_CDX => {
+                            if st.cfg.show_antigravity || st.cfg.show_claude || !st.cfg.show_codex {
+                                st.cfg.show_codex = !st.cfg.show_codex;
+                                st.cfg.save();
+                                sync_geometry(st);
+                                repaint_state(st);
+                                st.settings.sync_toggles(&st.cfg);
+                            }
+                        }
+                        ACT_TOGGLE_CLAUDE => {
+                            if st.cfg.show_antigravity || st.cfg.show_codex || !st.cfg.show_claude {
+                                st.cfg.show_claude = !st.cfg.show_claude;
+                                st.cfg.save();
+                                sync_geometry(st);
+                                repaint_state(st);
+                                st.settings.sync_toggles(&st.cfg);
+                            }
+                        }
+                        ACT_TOGGLE_AUTOSTART => {
+                            let enable = !config::is_autostart_enabled();
+                            let _ = config::set_autostart(enable);
+                            st.settings.sync_toggles(&st.cfg);
+                        }
+                        ACT_OFFSET_LEFT => {
+                            st.cfg.left_offset_px =
+                                (st.cfg.left_offset_px - 16).clamp(-400, 2000);
+                            st.cfg.save();
+                            sync_geometry(st);
+                        }
+                        ACT_OFFSET_RIGHT => {
+                            st.cfg.left_offset_px =
+                                (st.cfg.left_offset_px + 16).clamp(-400, 2000);
+                            st.cfg.save();
+                            sync_geometry(st);
+                        }
+                        ACT_OFFSET_RESET => {
+                            st.cfg.left_offset_px = 0;
+                            st.cfg.save();
+                            sync_geometry(st);
+                        }
+                        _ => {}
+                    }
+                    if st.settings.is_open() {
+                        let snap = st.poller.snapshot();
+                        st.settings.paint(&st.renderer, &st.cfg, &snap);
+                    }
+                }
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
@@ -440,55 +652,82 @@ unsafe extern "system" fn wnd_proc(
                         st.tracking_mouse = true;
                     }
                 }
-                if !st.hovered {
-                    st.hovered = true;
-                    repaint_state(st);
-                }
+                st.anim.set_hovered(true);
+                ensure_anim_timer(st);
                 Some(LRESULT(0))
             }
             WM_MOUSELEAVE => {
                 st.tracking_mouse = false;
-                if st.hovered {
-                    st.hovered = false;
-                    repaint_state(st);
-                }
+                st.anim.set_hovered(false);
+                st.anim.set_pressed(false);
+                ensure_anim_timer(st);
                 Some(LRESULT(0))
             }
-            WM_RBUTTONUP | WM_CONTEXTMENU => {
-                show_context_menu(st);
+            WM_LBUTTONDOWN => {
+                st.anim.set_pressed(true);
+                ensure_anim_timer(st);
                 Some(LRESULT(0))
             }
             WM_LBUTTONUP => {
-                st.poller.request_refresh();
+                st.anim.set_pressed(false);
+                ensure_anim_timer(st);
+                toggle_settings_popover(st);
+                Some(LRESULT(0))
+            }
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                if st.settings.is_open() {
+                    st.settings.begin_close();
+                }
+                show_context_menu(st);
                 Some(LRESULT(0))
             }
             WM_TRAY_ICON => {
                 let ev = (lparam.0 & 0xffff) as u32;
-                if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU || ev == WM_LBUTTONUP {
+                if ev == WM_LBUTTONUP {
+                    toggle_settings_popover(st);
+                } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                     show_context_menu(st);
                 }
                 Some(LRESULT(0))
             }
             WM_COMMAND => {
                 let cmd = wparam.0 & 0xffff;
+                if (IDM_STYLE_BASE..IDM_STYLE_BASE + DisplayStyle::ALL.len()).contains(&cmd) {
+                    apply_style(st, DisplayStyle::ALL[cmd - IDM_STYLE_BASE]);
+                    return Some(LRESULT(0));
+                }
                 match cmd {
+                    IDM_SETTINGS => {
+                        toggle_settings_popover(st);
+                    }
                     IDM_REFRESH => {
                         st.poller.request_refresh();
                     }
                     IDM_TOGGLE_AGY => {
-                        if st.cfg.show_codex || !st.cfg.show_antigravity {
+                        if st.cfg.show_codex || st.cfg.show_claude || !st.cfg.show_antigravity {
                             st.cfg.show_antigravity = !st.cfg.show_antigravity;
                             st.cfg.save();
                             sync_geometry(st);
                             repaint_state(st);
+                            st.settings.sync_toggles(&st.cfg);
                         }
                     }
                     IDM_TOGGLE_CDX => {
-                        if st.cfg.show_antigravity || !st.cfg.show_codex {
+                        if st.cfg.show_antigravity || st.cfg.show_claude || !st.cfg.show_codex {
                             st.cfg.show_codex = !st.cfg.show_codex;
                             st.cfg.save();
                             sync_geometry(st);
                             repaint_state(st);
+                            st.settings.sync_toggles(&st.cfg);
+                        }
+                    }
+                    IDM_TOGGLE_CLAUDE => {
+                        if st.cfg.show_antigravity || st.cfg.show_codex || !st.cfg.show_claude {
+                            st.cfg.show_claude = !st.cfg.show_claude;
+                            st.cfg.save();
+                            sync_geometry(st);
+                            repaint_state(st);
+                            st.settings.sync_toggles(&st.cfg);
                         }
                     }
                     IDM_OFFSET_LEFT => {
@@ -509,6 +748,7 @@ unsafe extern "system" fn wnd_proc(
                     IDM_AUTOSTART => {
                         let enable = !config::is_autostart_enabled();
                         let _ = config::set_autostart(enable);
+                        st.settings.sync_toggles(&st.cfg);
                     }
                     IDM_EXIT => {
                         let _ = unsafe { DestroyWindow(hwnd) };
@@ -519,6 +759,7 @@ unsafe extern "system" fn wnd_proc(
             }
             WM_DESTROY => {
                 let _ = unsafe { KillTimer(Some(hwnd), TIMER_CHECK) };
+                stop_anim_timer(st);
                 unsafe { PostQuitMessage(0) };
                 Some(LRESULT(0))
             }

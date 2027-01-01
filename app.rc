@@ -3,8 +3,8 @@
 1 ICON "assets/quota_usage.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -14,8 +14,8 @@ BEGIN
     BEGIN
       VALUE "ProductName", "Quota Usage\0"
       VALUE "FileDescription", "Quota Usage\0"
-      VALUE "FileVersion", "0.1.0\0"
-      VALUE "ProductVersion", "0.1.0\0"
+      VALUE "FileVersion", "0.2.0\0"
+      VALUE "ProductVersion", "0.2.0\0"
       VALUE "InternalName", "Quota Usage\0"
       VALUE "OriginalFilename", "Quota Usage.exe\0"
     END

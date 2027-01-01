@@ -1,6 +1,7 @@
-//! Safe local AI quota polling for Antigravity (Gemini 5h/7d) and Codex (5h/7d).
+//! Safe local AI quota polling for Antigravity (Gemini), Codex, and Claude Code (5h/7d).
 
 pub mod antigravity;
+pub mod claude;
 pub mod codex;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,8 @@ pub struct AiQuotaSnapshot {
     pub antigravity_7d: Option<QuotaWindow>,
     pub codex_5h: Option<QuotaWindow>,
     pub codex_7d: Option<QuotaWindow>,
+    pub claude_5h: Option<QuotaWindow>,
+    pub claude_7d: Option<QuotaWindow>,
     pub agy_source: Option<String>,
     pub updated_at: i64,
 }
@@ -59,6 +62,7 @@ impl QuotaPoller {
             .spawn(move || {
                 let mut last_agy: Option<Instant> = None;
                 let mut codex_cache = codex::CodexFileCache::default();
+                let mut claude_cache = claude::ClaudeFileCache::default();
 
                 while !shared_stop.load(Ordering::Relaxed) {
                     let manual = {
@@ -82,6 +86,7 @@ impl QuotaPoller {
                     };
 
                     let (codex_5h, codex_7d) = codex::poll(&mut codex_cache, now);
+                    let (claude_5h, claude_7d) = claude::poll(&mut claude_cache, now);
 
                     let mut changed = false;
                     if let Ok(mut guard) = shared_latest.lock() {
@@ -95,10 +100,14 @@ impl QuotaPoller {
                         }
                         guard.codex_5h = codex_5h;
                         guard.codex_7d = codex_7d;
+                        guard.claude_5h = claude_5h;
+                        guard.claude_7d = claude_7d;
                         if guard.antigravity_5h != prev.antigravity_5h
                             || guard.antigravity_7d != prev.antigravity_7d
                             || guard.codex_5h != prev.codex_5h
                             || guard.codex_7d != prev.codex_7d
+                            || guard.claude_5h != prev.claude_5h
+                            || guard.claude_7d != prev.claude_7d
                         {
                             guard.updated_at = now;
                             changed = true;
@@ -152,11 +161,15 @@ pub fn read_once() -> AiQuotaSnapshot {
     let agy = antigravity::poll(now);
     let mut cache = codex::CodexFileCache::default();
     let (codex_5h, codex_7d) = codex::poll(&mut cache, now);
+    let mut claude_cache = claude::ClaudeFileCache::default();
+    let (claude_5h, claude_7d) = claude::poll(&mut claude_cache, now);
     AiQuotaSnapshot {
         antigravity_5h: agy.w5h,
         antigravity_7d: agy.w7d,
         codex_5h,
         codex_7d,
+        claude_5h,
+        claude_7d,
         agy_source: agy.source,
         updated_at: now,
     }

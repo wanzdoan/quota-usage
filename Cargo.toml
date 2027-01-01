@@ -1,8 +1,8 @@
 [package]
 name = "quota-usage"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-description = "Quota Usage — Ultra-lightweight native Windows taskbar monitor for Antigravity (Gemini) and Codex 5h/7d quotas"
+description = "Ultra-lightweight native Windows taskbar monitor for Antigravity, Codex, and Claude Code 5h/7d quotas — pure Rust, 5 styles, 100% local."
 
 [dependencies]
 png = "0.17"

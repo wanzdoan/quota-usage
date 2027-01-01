@@ -37,6 +37,8 @@ fn main() {
             println!("{}", fmt("AGY 7d", snap.antigravity_7d));
             println!("{}", fmt("CDX 5h", snap.codex_5h));
             println!("{}", fmt("CDX 7d", snap.codex_7d));
+            println!("{}", fmt("CLD 5h", snap.claude_5h));
+            println!("{}", fmt("CLD 7d", snap.claude_7d));
         }
         return;
     }

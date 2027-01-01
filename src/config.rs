@@ -5,6 +5,42 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayStyle {
+    /// Circular progress rings with 5h/% and 7d/% inside each ring.
+    #[default]
+    Rings,
+    /// Stacked horizontal progress bars with 5h % and 7d % on each bar.
+    Bars,
+    /// Sleek capsule pills with micro-progress underline.
+    Pills,
+    /// Open 240-degree speedometer gauge arcs.
+    Arcs,
+    /// Segmented LED telemetry blocks with crisp % readouts.
+    Segments,
+}
+
+impl DisplayStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Rings,
+        Self::Bars,
+        Self::Pills,
+        Self::Arcs,
+        Self::Segments,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rings => "Rings",
+            Self::Bars => "Bars",
+            Self::Pills => "Pills",
+            Self::Arcs => "Arcs",
+            Self::Segments => "Segments",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
@@ -14,6 +50,10 @@ pub struct AppConfig {
     pub show_antigravity: bool,
     /// Show Codex 5h & 7d quotas.
     pub show_codex: bool,
+    /// Show Claude (Claude Code) 5h & 7d quotas.
+    pub show_claude: bool,
+    /// Active visual display style on the taskbar.
+    pub display_style: DisplayStyle,
 }
 
 impl Default for AppConfig {
@@ -22,6 +62,8 @@ impl Default for AppConfig {
             left_offset_px: 0,
             show_antigravity: true,
             show_codex: true,
+            show_claude: true,
+            display_style: DisplayStyle::Rings,
         }
     }
 }
