@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub enum DisplayStyle {
     /// Circular progress rings with 5h/% and 7d/% inside each ring.
-    #[default]
     Rings,
     /// Stacked horizontal progress bars with 5h % and 7d % on each bar.
     Bars,
     /// Sleek capsule pills with micro-progress underline.
     Pills,
     /// Open 240-degree speedometer gauge arcs.
+    #[default]
     Arcs,
     /// Segmented LED telemetry blocks with crisp % readouts.
     Segments,
@@ -63,7 +63,7 @@ impl Default for AppConfig {
             show_antigravity: true,
             show_codex: true,
             show_claude: true,
-            display_style: DisplayStyle::Rings,
+            display_style: DisplayStyle::Arcs,
         }
     }
 }
